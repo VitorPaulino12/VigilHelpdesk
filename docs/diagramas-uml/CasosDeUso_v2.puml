@@ -1,0 +1,96 @@
+@startuml
+left to right direction
+skinparam packageStyle rectangle
+skinparam shadowing false
+skinparam ArrowColor #1F3864
+skinparam ActivityDiamondBackgroundColor #FFF4D6
+skinparam ActivityDiamondBorderColor #1F3864
+skinparam defaultFontName Arial
+skinparam usecase {
+  BackgroundColor #F5F8FC
+  BorderColor #2F5597
+}
+skinparam actorBorderColor #2F5597
+title Diagrama de Casos de Uso - Helpdesk com IA (v2)
+
+actor "Cliente" as Cliente
+actor "Técnico" as Tecnico
+actor "Administrador" as Admin
+actor "WhatsApp\nCloud API" as WA <<sistema externo>>
+actor "Provedor de LLM\n(modelo de IA)" as LLM <<sistema externo>>
+
+Admin -|> Tecnico
+
+rectangle "Helpdesk com IA" {
+  usecase "Cadastrar-se" as UC01
+  usecase "Fazer login" as UC02
+  usecase "Abrir chamado\npelo portal" as UC03
+  usecase "Abrir chamado\npelo WhatsApp" as UC04
+  usecase "Anexar arquivos" as UC05
+  usecase "Acompanhar chamado" as UC06
+  usecase "Confirmar ou recusar\nsolução sugerida" as UC07
+  usecase "Reabrir chamado" as UC08
+  usecase "Avaliar atendimento" as UC09
+
+  usecase "Triar chamado com IA" as UC10
+  usecase "Categorizar chamado" as UC11
+  usecase "Classificar severidade" as UC12
+  usecase "Consultar base de\nconhecimento (RAG)" as UC13
+  usecase "Sugerir solução\nautomática" as UC14
+  usecase "Encaminhar para\nfila técnica" as UC15
+  usecase "Gerar resumo\npara o técnico" as UC16
+  usecase "Notificar cliente" as UC17
+
+  usecase "Assumir chamado" as UC18
+  usecase "Atualizar status" as UC19
+  usecase "Encerrar chamado" as UC20
+  usecase "Transformar solução\nem artigo" as UC21
+
+  usecase "Gerenciar usuários" as UC22
+  usecase "Gerenciar base de\nconhecimento" as UC23
+  usecase "Ativar pacote de\nconhecimento do segmento" as UC24
+  usecase "Configurar SLA e\nlimiar de confiança" as UC25
+  usecase "Ver relatórios\ne indicadores" as UC26
+  usecase "Consultar log\nde auditoria" as UC27
+}
+
+Cliente --> UC01
+Cliente --> UC02
+Cliente --> UC03
+Cliente --> UC04
+Cliente --> UC06
+Cliente --> UC07
+Cliente --> UC08
+Cliente --> UC09
+
+UC05 .> UC03 : <<extend>>
+UC03 ..> UC10 : <<include>>
+UC04 ..> UC10 : <<include>>
+UC08 ..> UC15 : <<include>>
+UC10 ..> UC11 : <<include>>
+UC10 ..> UC12 : <<include>>
+UC10 ..> UC13 : <<include>>
+UC14 .> UC10 : <<extend>>\n[confiança >= limiar\ne severidade != sev1]
+UC15 .> UC10 : <<extend>>\n[confiança baixa, RAG sem\nresposta ou IA indisponível]
+UC15 ..> UC16 : <<include>>
+UC19 ..> UC17 : <<include>>
+UC20 ..> UC17 : <<include>>
+
+Tecnico --> UC02
+Tecnico --> UC18
+Tecnico --> UC19
+Tecnico --> UC20
+Tecnico --> UC21
+
+Admin --> UC22
+Admin --> UC23
+Admin --> UC24
+Admin --> UC25
+Admin --> UC26
+Admin --> UC27
+
+UC04 -- WA
+UC17 -- WA
+UC10 -- LLM
+UC16 -- LLM
+@enduml

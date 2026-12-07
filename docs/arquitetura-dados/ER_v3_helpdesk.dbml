@@ -1,0 +1,378 @@
+// Helpdesk com IA (TG1/TG2) - Modelo Entidade-Relacionamento v3 (21 tabelas)
+// PostgreSQL 16 + pgvector. Cole em https://dbdiagram.io para visualizar/editar.
+// v3 = v2 (18 tabelas) + horario_atendimento, feriado, postmortem e campos de SLA/SRE.
+
+Project helpdesk_ia {
+  database_type: 'PostgreSQL'
+  Note: 'Helpdesk multi-tenant com agente de IA (RAG) e SLA por severidade SEV1-SEV4.'
+}
+
+Enum perfil_usuario {
+  cliente
+  tecnico
+  administrador
+}
+
+Enum canal {
+  portal
+  whatsapp
+  email
+}
+
+Enum status_chamado {
+  aberto
+  em_triagem
+  aguardando_cliente
+  encaminhado
+  em_atendimento
+  resolvido
+  encerrado
+  reaberto
+  cancelado
+}
+
+Enum severidade {
+  sev1
+  sev2
+  sev3
+  sev4
+}
+
+Enum tipo_autor {
+  cliente
+  tecnico
+  administrador
+  sistema_ia
+  sistema
+}
+
+Enum etapa_ia {
+  categorizar
+  classificar_severidade
+  consultar_rag
+  sugerir_solucao
+  gerar_resumo
+}
+
+Enum status_envio {
+  pendente
+  enviado
+  falhou
+}
+
+Enum status_artigo {
+  rascunho
+  publicado
+  arquivado
+}
+
+Enum status_postmortem {
+  rascunho
+  em_revisao
+  publicado
+}
+
+// ---- Comercial / multi-tenant ----
+Table plano [headercolor: #3b6ea8] {
+  id_plano serial [pk]
+  nome varchar(50) [not null, unique, note: 'Ex.: Essencial, Pro']
+  preco_mensal numeric(10,2) [not null]
+  limite_chamados_mes int [not null, note: 'Teto de chamados do plano (~300 no inicial)']
+  limite_usuarios int [not null]
+  ativo boolean [not null, default: true]
+}
+
+Table empresa [headercolor: #3b6ea8] {
+  id_empresa uuid [pk, default: `gen_random_uuid()`]
+  id_plano int [not null, ref: > plano.id_plano]
+  razao_social varchar(150) [not null]
+  documento varchar(18) [unique, note: 'CNPJ ou CPF (MEI)']
+  segmento varchar(60)
+  whatsapp_phone_id varchar(40) [unique, note: 'phone_number_id da WhatsApp Cloud API']
+  fuso_horario varchar(40) [not null, default: 'America/Sao_Paulo', note: 'Base para horário de atendimento e SLA']
+  limiar_confianca_ia numeric(3,2) [not null, default: 0.75, note: 'Abaixo disso a IA escala para técnico']
+  sev1_sempre_escala boolean [not null, default: true, note: 'SEV1 vai direto para humano (configurável)']
+  status_assinatura varchar(20) [not null, default: 'trial', note: 'trial | ativa | inadimplente | cancelada']
+  criado_em timestamptz [not null, default: `now()`]
+}
+
+Table uso_mensal [headercolor: #3b6ea8] {
+  id_empresa uuid [ref: > empresa.id_empresa]
+  competencia date [note: 'Primeiro dia do mês']
+  chamados_abertos int [not null, default: 0]
+  chamados_resolvidos_ia int [not null, default: 0]
+  chamados_reabertos int [not null, default: 0, note: 'Base do orçamento de erro da IA (> 10%/mês eleva o limiar)']
+  tokens_entrada bigint [not null, default: 0]
+  tokens_saida bigint [not null, default: 0]
+  custo_ia_usd numeric(10,4) [not null, default: 0]
+
+  indexes {
+    (id_empresa, competencia) [pk]
+  }
+  Note: 'Consolidado mensal: cobrança, limite do plano, SLOs e orçamento de erro.'
+}
+
+// ---- Usuários ----
+Table usuario [headercolor: #6b4fa0] {
+  id_usuario uuid [pk, default: `gen_random_uuid()`]
+  id_empresa uuid [not null, ref: > empresa.id_empresa]
+  nome varchar(120) [not null]
+  email varchar(150)
+  telefone varchar(20) [note: 'E.164; identifica quem chega pelo WhatsApp']
+  senha_hash varchar(255) [note: 'Argon2/bcrypt; nulo para cliente só-WhatsApp']
+  perfil perfil_usuario [not null, default: 'cliente']
+  ativo boolean [not null, default: true]
+  consentimento_lgpd_em timestamptz
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (id_empresa, email) [unique]
+    (id_empresa, telefone) [unique]
+  }
+  Note: 'Cliente, técnico ou administrador da empresa.'
+}
+
+// ---- Chamados ----
+Table categoria [headercolor: #2f7d5b] {
+  id_categoria serial [pk]
+  id_empresa uuid [not null, ref: > empresa.id_empresa]
+  nome varchar(60) [not null]
+  descricao text
+
+  indexes {
+    (id_empresa, nome) [unique]
+  }
+}
+
+// ---- SLA / SRE ----
+Table politica_sla [headercolor: #b5562c] {
+  id_empresa uuid [ref: > empresa.id_empresa]
+  severidade severidade
+  tempo_resposta_min int [not null, note: 'Prazo da primeira resposta']
+  tempo_resolucao_min int [not null]
+  alerta_pct smallint [not null, default: 80, note: 'Alerta ao atingir % do prazo']
+  somente_horario_comercial boolean [not null, default: true, note: 'SEV1 costuma ser 24x7 (false)']
+
+  indexes {
+    (id_empresa, severidade) [pk]
+  }
+  Note: 'Metas por severidade (SLO interno, estilo SRE).'
+}
+
+Table horario_atendimento [headercolor: #b5562c] {
+  id_empresa uuid [ref: > empresa.id_empresa]
+  dia_semana smallint [note: '0=domingo ... 6=sábado']
+  hora_inicio time [not null]
+  hora_fim time [not null]
+
+  indexes {
+    (id_empresa, dia_semana) [pk]
+  }
+  Note: 'Janela de expediente usada no cálculo do prazo de SLA.'
+}
+
+Table feriado [headercolor: #b5562c] {
+  id_feriado serial [pk]
+  id_empresa uuid [ref: > empresa.id_empresa, note: 'Nulo = feriado nacional (vale para todas)']
+  data date [not null]
+  descricao varchar(100) [not null]
+
+  indexes {
+    (id_empresa, data) [unique]
+  }
+  Note: 'Dias sem expediente: pausam a contagem de SLA.'
+}
+
+// ---- Chamados ----
+Table chamado [headercolor: #2f7d5b] {
+  id_chamado bigserial [pk]
+  id_empresa uuid [not null, ref: > empresa.id_empresa]
+  protocolo varchar(20) [not null, unique, note: 'Ex.: 2026-000123']
+  id_cliente uuid [not null, ref: > usuario.id_usuario]
+  id_tecnico uuid [ref: > usuario.id_usuario, note: 'Nulo enquanto o agente de IA atende']
+  id_categoria int [ref: > categoria.id_categoria]
+  titulo varchar(150)
+  descricao text [not null]
+  canal_origem canal [not null, default: 'portal']
+  status status_chamado [not null, default: 'aberto']
+  severidade severidade
+  resolvido_por_ia boolean [not null, default: false]
+  confianca_ia numeric(3,2) [note: '0 a 1, comparado com empresa.limiar_confianca_ia']
+  resumo_ia text [note: 'Resumo entregue ao técnico na escalação']
+  solucao_sugerida text
+  qtd_reaberturas smallint [not null, default: 0]
+  sla_resposta_ate timestamptz
+  sla_resolucao_ate timestamptz
+  sla_pausado_em timestamptz [note: 'Preenchido em aguardando_cliente']
+  sla_tempo_pausado_min int [not null, default: 0]
+  sla_alertado_em timestamptz [note: 'Quando o alerta de 80% foi disparado']
+  sla_violado boolean [not null, default: false]
+  data_abertura timestamptz [not null, default: `now()`]
+  data_primeira_resposta timestamptz
+  data_resolucao timestamptz
+  data_encerramento timestamptz
+  atualizado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (id_empresa, status)
+    (id_empresa, severidade, sla_resolucao_ate) [note: 'Fila por severidade + prazo']
+    id_tecnico
+  }
+}
+
+Table mensagem_chamado [headercolor: #2f7d5b] {
+  id_mensagem bigserial [pk]
+  id_chamado bigint [not null, ref: > chamado.id_chamado]
+  tipo_autor tipo_autor [not null]
+  id_autor uuid [ref: > usuario.id_usuario, note: 'Nulo quando o autor é o sistema/IA']
+  canal canal [not null]
+  conteudo text [not null]
+  id_externo varchar(100) [unique, note: 'wamid do WhatsApp (idempotência do webhook)']
+  criado_em timestamptz [not null, default: `now()`]
+  Note: 'Conversa do chamado.'
+}
+
+Table historico_chamado [headercolor: #2f7d5b] {
+  id_historico bigserial [pk]
+  id_chamado bigint [not null, ref: > chamado.id_chamado]
+  tipo_autor tipo_autor [not null]
+  id_autor uuid [ref: > usuario.id_usuario]
+  acao varchar(60) [not null, note: 'status_alterado, escalado, sla_alerta, sla_violado, reaberto...']
+  status_anterior status_chamado
+  status_novo status_chamado
+  detalhes jsonb
+  data_hora timestamptz [not null, default: `now()`]
+}
+
+Table anexo [headercolor: #2f7d5b] {
+  id_anexo uuid [pk, default: `gen_random_uuid()`]
+  id_chamado bigint [not null, ref: > chamado.id_chamado]
+  id_mensagem bigint [ref: > mensagem_chamado.id_mensagem]
+  nome_arquivo varchar(255) [not null]
+  mime_type varchar(100) [not null]
+  tamanho_bytes int [not null]
+  caminho_storage varchar(500) [not null, note: 'Chave no MinIO/R2']
+  hash_sha256 char(64) [not null]
+  contem_dado_pessoal boolean [not null, default: false]
+  criado_em timestamptz [not null, default: `now()`]
+}
+
+Table avaliacao [headercolor: #2f7d5b] {
+  id_avaliacao serial [pk]
+  id_chamado bigint [not null, unique, ref: - chamado.id_chamado]
+  nota smallint [not null, note: '1 a 5']
+  problema_resolvido boolean
+  comentario text
+  criado_em timestamptz [not null, default: `now()`]
+}
+
+Table notificacao [headercolor: #2f7d5b] {
+  id_notificacao bigserial [pk]
+  id_usuario uuid [not null, ref: > usuario.id_usuario]
+  id_chamado bigint [ref: > chamado.id_chamado]
+  canal canal [not null]
+  mensagem text [not null]
+  status_envio status_envio [not null, default: 'pendente']
+  tentativas smallint [not null, default: 0, note: 'Retry com backoff (fila Redis/RQ)']
+  erro text
+  lida boolean [not null, default: false]
+  criado_em timestamptz [not null, default: `now()`]
+  enviada_em timestamptz
+}
+
+// ---- SLA / SRE ----
+Table postmortem [headercolor: #b5562c] {
+  id_postmortem serial [pk]
+  id_chamado bigint [not null, unique, ref: - chamado.id_chamado]
+  id_empresa uuid [not null, ref: > empresa.id_empresa]
+  id_responsavel uuid [not null, ref: > usuario.id_usuario]
+  resumo text [not null]
+  impacto text
+  causa_raiz text
+  linha_do_tempo jsonb
+  acoes_corretivas text
+  status status_postmortem [not null, default: 'rascunho']
+  criado_em timestamptz [not null, default: `now()`]
+  publicado_em timestamptz
+  Note: 'Análise pós-incidente sem culpados (obrigatória para SEV1).'
+}
+
+// ---- Base de conhecimento (RAG) ----
+Table pacote_conhecimento [headercolor: #8a6d1f] {
+  id_pacote serial [pk]
+  nome varchar(100) [not null]
+  segmento varchar(60) [not null]
+  versao varchar(20) [not null]
+  descricao text
+  Note: 'Pacotes prontos por segmento (globais).'
+}
+
+Table empresa_pacote [headercolor: #8a6d1f] {
+  id_empresa uuid [ref: > empresa.id_empresa]
+  id_pacote int [ref: > pacote_conhecimento.id_pacote]
+  ativado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (id_empresa, id_pacote) [pk]
+  }
+}
+
+Table artigo [headercolor: #8a6d1f] {
+  id_artigo bigserial [pk]
+  id_empresa uuid [ref: > empresa.id_empresa, note: 'Nulo = artigo de pacote global']
+  id_pacote int [ref: > pacote_conhecimento.id_pacote]
+  id_autor uuid [ref: > usuario.id_usuario]
+  titulo varchar(200) [not null]
+  conteudo text [not null]
+  origem varchar(20) [not null, default: 'manual', note: 'manual | upload | pacote | chamado_resolvido']
+  status status_artigo [not null, default: 'rascunho']
+  criado_em timestamptz [not null, default: `now()`]
+  atualizado_em timestamptz [not null, default: `now()`]
+}
+
+Table trecho_artigo [headercolor: #8a6d1f] {
+  id_trecho bigserial [pk]
+  id_artigo bigint [not null, ref: > artigo.id_artigo]
+  id_empresa uuid [ref: > empresa.id_empresa, note: 'Copiado do artigo para filtrar por tenant']
+  ordem int [not null]
+  conteudo text [not null, note: 'Chunk de ~300-500 tokens']
+  qtd_tokens int
+  embedding vector(768) [not null, note: 'pgvector, índice HNSW (cosseno)']
+  modelo_embedding varchar(60) [not null]
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (id_artigo, ordem) [unique]
+  }
+}
+
+// ---- Observabilidade e auditoria ----
+Table interacao_ia [headercolor: #5a6270] {
+  id_interacao bigserial [pk]
+  id_chamado bigint [not null, ref: > chamado.id_chamado]
+  etapa etapa_ia [not null]
+  modelo varchar(60) [not null]
+  tokens_entrada int
+  tokens_saida int
+  custo_usd numeric(10,6)
+  confianca numeric(3,2)
+  latencia_ms int
+  sucesso boolean [not null]
+  erro text [note: 'Timeout/indisponibilidade (fallback)']
+  trechos_usados bigint[] [note: 'Rastreabilidade da resposta RAG']
+  criado_em timestamptz [not null, default: `now()`]
+  Note: 'Cada decisão do agente de IA, com custo e latência (SLI).'
+}
+
+Table log_auditoria [headercolor: #5a6270] {
+  id_log bigserial [pk]
+  id_empresa uuid [ref: > empresa.id_empresa]
+  id_usuario uuid [ref: > usuario.id_usuario]
+  acao varchar(60) [not null]
+  entidade varchar(60)
+  id_entidade varchar(60)
+  ip inet
+  detalhes jsonb
+  criado_em timestamptz [not null, default: `now()`]
+  Note: 'Somente inserção (append-only).'
+}

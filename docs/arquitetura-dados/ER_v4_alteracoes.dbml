@@ -1,0 +1,42 @@
+// Helpdesk com IA - ER v4: alterações sobre o ER_v3_helpdesk.dbml (14/10/2026)
+// Como usar: no dbdiagram, substitua as tabelas trecho_artigo e interacao_ia do v3
+// pelas versões abaixo. O resto do v3 não muda. SQL equivalente: migracao_v4_rag.sql.
+// O RLS de artigo e trecho_artigo não aparece no diagrama; está só no SQL.
+
+Table trecho_artigo [headercolor: #8a6d1f] {
+  id_trecho bigserial [pk]
+  id_artigo bigint [not null, ref: > artigo.id_artigo]
+  id_empresa uuid [ref: > empresa.id_empresa, note: 'Copiado do artigo para filtrar por tenant; nulo em trecho de pacote']
+  id_pacote int [ref: > pacote_conhecimento.id_pacote, note: 'v4: copiado do artigo; preenchido só em trecho de pacote']
+  ordem int [not null]
+  conteudo text [not null, note: 'Trecho de 400 tokens com 60 de sobreposição']
+  qtd_tokens int
+  embedding vector(768) [not null, note: 'pgvector >= 0.8.0, índice HNSW (cosseno)']
+  modelo_embedding varchar(60) [not null]
+  criado_em timestamptz [not null, default: `now()`]
+
+  indexes {
+    (id_artigo, ordem) [unique]
+    id_empresa
+    id_pacote [note: 'v4: filtro empresa OU pacotes ativos']
+  }
+  Note: 'v4: CHECK id_empresa ou id_pacote preenchido; RLS de leitura aceita linhas de pacote.'
+}
+
+Table interacao_ia [headercolor: #5a6270] {
+  id_interacao bigserial [pk]
+  id_chamado bigint [not null, ref: > chamado.id_chamado]
+  etapa etapa_ia [not null]
+  modelo varchar(60) [not null]
+  tokens_entrada int
+  tokens_saida int
+  custo_usd numeric(10,6)
+  confianca numeric(3,2)
+  similaridade_max numeric(4,3) [note: 'v4: maior similaridade da busca; calibra o mínimo de 0,65']
+  latencia_ms int
+  sucesso boolean [not null]
+  erro text [note: 'Timeout/indisponibilidade (fallback)']
+  trechos_usados bigint[] [note: 'Ids dos trechos citados na resposta']
+  criado_em timestamptz [not null, default: `now()`]
+  Note: 'Cada decisão do agente de IA, com custo e latência (SLI).'
+}

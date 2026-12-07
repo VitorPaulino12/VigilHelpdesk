@@ -1,0 +1,95 @@
+@startuml
+skinparam shadowing false
+skinparam ArrowColor #1F3864
+skinparam ActivityDiamondBackgroundColor #FFF4D6
+skinparam ActivityDiamondBorderColor #1F3864
+skinparam defaultFontName Arial
+skinparam ActivityBackgroundColor #F5F8FC
+skinparam ActivityBorderColor #2F5597
+skinparam swimlaneTitleFontStyle bold
+title Fluxo do Chamado em Raias - Helpdesk com IA (v2)
+
+|Cliente|
+start
+:Envia problema
+(portal ou WhatsApp);
+
+|Sistema|
+if (Canal?) then (WhatsApp)
+  :Valida assinatura do webhook
+  e descarta mensagem duplicada (wamid);
+  :Agrupa mensagens fragmentadas
+  (janela de ~30 s);
+  :Identifica contato pelo telefone
+  (cria cliente se for novo);
+else (portal)
+endif
+:Registra chamado (status: aberto)
+e gera protocolo;
+
+|Agente de IA|
+if (IA respondeu dentro do timeout\n(com até 3 tentativas)?) then (não)
+  |Sistema|
+  :Registra falha em interacao_ia
+  e aplica severidade padrão (sev3);
+else (sim)
+  |Agente de IA|
+  :Categoriza e classifica
+  severidade (sev1 a sev4);
+  :Consulta base de conhecimento (RAG)
+  filtrando pela empresa;
+  if (Encontrou trechos relevantes?) then (sim)
+    :Gera solução e
+    nível de confiança;
+    if (Confiança >= limiar\ne severidade != sev1?) then (sim)
+      |Sistema|
+      :Envia solução ao cliente
+      (status: aguardando_cliente);
+      |Cliente|
+      if (A solução resolveu?) then (sim)
+        |Sistema|
+        :Encerra chamado
+        (resolvido_por_ia = true);
+        |Cliente|
+        :Avalia o atendimento;
+        stop
+      else (não)
+      endif
+    else (não)
+    endif
+  else (não)
+  endif
+endif
+
+|Agente de IA|
+:Gera resumo para o técnico
+(se disponível);
+|Sistema|
+:Encaminha para a fila técnica,
+calcula prazos de SLA e notifica;
+
+|Técnico|
+repeat
+  :Assume chamado e lê
+  resumo e histórico;
+  repeat
+    :Realiza tratativas
+    e atualiza status;
+  repeat while (Problema resolvido?) is (não)
+  ->sim;
+  :Marca como resolvido;
+  |Sistema|
+  :Notifica cliente;
+  |Cliente|
+repeat while (Cliente reabriu o chamado\n(prazo de 7 dias)?) is (sim)
+->não;
+|Sistema|
+:Encerra chamado e
+pede avaliação;
+|Técnico|
+:Opcional: transforma a solução
+em artigo da base;
+|Cliente|
+:Avalia o atendimento;
+stop
+@enduml
